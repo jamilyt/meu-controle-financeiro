@@ -341,7 +341,7 @@
                             </div>
                             <div class="mt-3 sm:mt-4 min-w-0">
                                 <div id="dash-balance" class="text-base sm:text-2xl font-bold text-slate-900 truncate">R$ 0,00</div>
-                                <p class="text-[11px] sm:text-xs text-slate-500 mt-1 line-clamp-2">Saldo líquido após saídas e reservas</p>
+                                <p id="dash-balance-sub" class="text-[11px] sm:text-xs text-slate-500 mt-1 line-clamp-2">Acumulado até o mês selecionado</p>
                             </div>
                         </div>
 
@@ -928,6 +928,35 @@
         </div>
     </div>
 
+    <!-- ==================== MODAL: SAÍDA / RETIRADA DA RESERVA ==================== -->
+    <div id="reserve-withdraw-modal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 hidden flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-x-hidden">
+        <div class="bg-white rounded-t-3xl sm:rounded-2xl max-w-sm w-full max-w-full p-5 sm:p-6 shadow-xl border border-slate-100 overflow-x-hidden">
+            <div class="flex items-center justify-between mb-4 min-w-0">
+                <h3 class="text-lg font-bold text-slate-900 truncate">Retirar da Reserva</h3>
+                <button onclick="closeReserveWithdrawModal()" class="p-2 rounded-lg text-slate-400 hover:bg-slate-100 shrink-0">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <p class="text-xs text-slate-500 mb-1">Reserva: <strong id="reserve-withdraw-name" class="text-slate-800"></strong></p>
+            <p class="text-xs text-slate-500 mb-4">Disponível na reserva: <strong id="reserve-withdraw-available" class="text-indigo-700"></strong></p>
+            <form onsubmit="confirmReserveWithdraw(event)" class="space-y-4">
+                <input type="hidden" id="reserve-withdraw-id">
+                <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Valor a retirar (R$)</label>
+                    <input type="number" step="0.01" min="0.01" id="reserve-withdraw-amount" required placeholder="0,00" class="w-full px-3.5 py-2 text-base sm:text-sm font-semibold border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div>
+                    <label class="block text-xs font-medium text-slate-700 mb-1">Observações</label>
+                    <input type="text" id="reserve-withdraw-note" class="w-full px-3.5 py-2 text-base sm:text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500">
+                </div>
+                <div class="flex justify-end gap-2 pt-2">
+                    <button type="button" onclick="closeReserveWithdrawModal()" class="px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 rounded-xl">Cancelar</button>
+                    <button type="submit" class="px-4 py-2 text-sm font-medium bg-coral-600 hover:bg-coral-700 text-white rounded-xl">Confirmar Saída</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <!-- ==================== MODAL: CONFIRMAÇÃO ==================== -->
     <div id="confirm-modal" class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs z-50 hidden flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-x-hidden">
         <div class="bg-white rounded-t-3xl sm:rounded-2xl max-w-sm w-full max-w-full p-5 sm:p-6 shadow-xl border border-slate-100 space-y-4 overflow-x-hidden">
@@ -1425,33 +1454,53 @@
 
         // ==================== RENDERIZAÇÃO DO PAINEL (DASHBOARD) ====================
         function renderDashboard() {
-            const monthTxs = appState.transactions.filter(t => t.date.startsWith(appState.selectedMonth));
+            const selectedMonth = appState.selectedMonth;
+            const monthTxs = appState.transactions.filter(t => t.date.startsWith(selectedMonth));
 
-            let totalPaidIncome = 0;
-            let totalPaidExpense = 0;
-            monthTxs.forEach(t => {
-                if (t.paid) {
-                    if (t.type === 'income') totalPaidIncome += Number(t.amount);
-                    else totalPaidExpense += Number(t.amount);
+            // Saldo acumulado contínuo: soma todas as entradas e saídas pagas até o mês selecionado
+            let accumulatedPaidIncome = 0;
+            let accumulatedPaidExpense = 0;
+            let previousMonthsBalance = 0;
+
+            appState.transactions.forEach(t => {
+                if (!t.paid || !t.date) return;
+                const txMonth = t.date.slice(0, 7);
+                const val = Number(t.amount) || 0;
+                if (txMonth <= selectedMonth) {
+                    if (t.type === 'income') accumulatedPaidIncome += val;
+                    else accumulatedPaidExpense += val;
+                }
+                if (txMonth < selectedMonth) {
+                    if (t.type === 'income') previousMonthsBalance += val;
+                    else previousMonthsBalance -= val;
                 }
             });
 
+            // Desconta as reservas registradas até o mês selecionado (mantendo o transporte do saldo anterior)
             const reservesList = Array.isArray(appState.reserves) ? appState.reserves : [];
-            const totalReservedAll = reservesList.reduce((acc, r) => acc + (Number(r.currentAmount) || 0), 0);
-            const monthReservesAdded = reservesList.reduce((acc, r) => {
+            let accumulatedReservesAdded = 0;
+            let previousMonthsReserves = 0;
+
+            reservesList.forEach(r => {
                 const entries = Array.isArray(r.contributions) ? r.contributions : [];
                 if (entries.length > 0) {
-                    return acc + entries
-                        .filter(c => c.date && c.date.startsWith(appState.selectedMonth))
-                        .reduce((s, c) => s + (Number(c.amount) || 0), 0);
+                    entries.forEach(c => {
+                        if (!c.date || (c.type || 'in') !== 'in') return;
+                        const val = Number(c.amount) || 0;
+                        if (val <= 0) return;
+                        const cMonth = c.date.slice(0, 7);
+                        if (cMonth <= selectedMonth) accumulatedReservesAdded += val;
+                        if (cMonth < selectedMonth) previousMonthsReserves += val;
+                    });
+                } else if (r.createdMonth) {
+                    const val = Number(r.currentAmount) || 0;
+                    if (r.createdMonth <= selectedMonth) accumulatedReservesAdded += val;
+                    if (r.createdMonth < selectedMonth) previousMonthsReserves += val;
                 }
-                if (r.createdMonth === appState.selectedMonth) {
-                    return acc + (Number(r.currentAmount) || 0);
-                }
-                return acc;
-            }, 0);
+            });
 
-            const currentBalance = totalPaidIncome - totalPaidExpense - monthReservesAdded;
+            const carryoverBalance = previousMonthsBalance - previousMonthsReserves;
+            const currentBalance = accumulatedPaidIncome - accumulatedPaidExpense - accumulatedReservesAdded;
 
             let monthIncome = 0;
             let monthExpense = 0;
@@ -1474,6 +1523,13 @@
             const balanceEl = document.getElementById('dash-balance');
             balanceEl.textContent = formatCurrency(currentBalance);
             balanceEl.className = `text-base sm:text-2xl font-bold truncate ${currentBalance < 0 ? 'text-coral-600' : 'text-slate-900'}`;
+
+            const balanceSubEl = document.getElementById('dash-balance-sub');
+            if (balanceSubEl) {
+                balanceSubEl.textContent = carryoverBalance !== 0
+                    ? `Saldo anterior: ${formatCurrency(carryoverBalance)}`
+                    : 'Acumulado até o mês selecionado';
+            }
 
             document.getElementById('dash-income').textContent = formatCurrency(monthIncome);
             document.getElementById('dash-expense').textContent = formatCurrency(monthExpense);
@@ -2368,6 +2424,34 @@
 
             grid.innerHTML = reserves.map(r => {
                 const current = Number(r.currentAmount) || 0;
+                const history = Array.isArray(r.contributions) ? [...r.contributions].reverse() : [];
+                const historyHtml = history.length > 0 ? `
+                    <div class="space-y-1.5 pt-2 border-t border-slate-100">
+                        <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400 block">Histórico da Reserva</span>
+                        <div class="max-h-32 overflow-y-auto space-y-1 pr-1">
+                            ${history.map((item, revIdx) => {
+                                const origIndex = r.contributions.length - 1 - revIdx;
+                                const val = Number(item.amount) || 0;
+                                const isOut = item.type === 'out' || val < 0;
+                                const absVal = Math.abs(val);
+                                const dateLabel = item.date ? formatDateBR(item.date) : '';
+                                const descLabel = item.note ? ` • ${item.note}` : '';
+                                return `
+                                    <div class="relative overflow-hidden rounded-lg group select-none">
+                                        <button type="button" data-swipe-btn onclick="deleteReserveContribution('${r.id}', ${origIndex})" class="absolute inset-y-0 right-0 w-16 pl-4 bg-coral-600 hover:bg-coral-700 text-white flex items-center justify-center rounded-lg opacity-0 pointer-events-none transition-opacity duration-150" title="Excluir lançamento">
+                                            <i data-lucide="trash-2" class="w-4 h-4"></i>
+                                        </button>
+                                        <div onpointerdown="handleSwipeStart(event)" onpointermove="handleSwipeMove(event)" onpointerup="handleSwipeEnd(event)" onpointercancel="handleSwipeEnd(event)" ondragstart="return false" style="touch-action: pan-y; user-select: none; -webkit-user-select: none; transform: translateX(0px);" class="relative z-10 flex items-center justify-between gap-2 text-xs font-bold py-1.5 px-2.5 rounded-lg border cursor-grab active:cursor-grabbing ${isOut ? 'bg-rose-100 text-rose-800 border-rose-200/70' : 'bg-emerald-50 text-emerald-800 border-emerald-200/60'}">
+                                            <span class="truncate font-bold pointer-events-none">${isOut ? 'Saída' : 'Entrada'}${dateLabel ? ` (${dateLabel})` : ''}${descLabel}</span>
+                                            <span class="font-bold shrink-0 pointer-events-none ${isOut ? 'text-rose-700' : 'text-emerald-700'}">${isOut ? '-' : '+'} ${formatCurrency(absVal)}</span>
+                                        </div>
+                                    </div>
+                                `;
+                            }).join('')}
+                        </div>
+                    </div>
+                ` : '';
+
                 return `
                     <div class="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-sm flex flex-col justify-between gap-4">
                         <div class="space-y-3">
@@ -2391,12 +2475,19 @@
                             </div>
 
                             ${r.notes ? `<p class="text-xs text-slate-600 bg-slate-50 p-2.5 rounded-xl border border-slate-100 whitespace-pre-line">${r.notes}</p>` : ''}
+                            ${historyHtml}
                         </div>
 
-                        <button onclick="openReserveDepositModal('${r.id}')" class="w-full py-2 px-3 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors flex items-center justify-center gap-1.5">
-                            <i data-lucide="plus-circle" class="w-4 h-4"></i>
-                            Adicionar à Reserva
-                        </button>
+                        <div class="grid grid-cols-2 gap-2">
+                            <button onclick="openReserveDepositModal('${r.id}')" class="py-2 px-2.5 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 transition-colors flex items-center justify-center gap-1">
+                                <i data-lucide="plus-circle" class="w-3.5 h-3.5"></i>
+                                Adicionar
+                            </button>
+                            <button onclick="openReserveWithdrawModal('${r.id}')" class="py-2 px-2.5 rounded-xl text-xs font-semibold bg-coral-50 text-coral-700 hover:bg-coral-100 transition-colors flex items-center justify-center gap-1">
+                                <i data-lucide="minus-circle" class="w-3.5 h-3.5"></i>
+                                Retirar
+                            </button>
+                        </div>
                     </div>
                 `;
             }).join('');
@@ -2429,6 +2520,12 @@
             document.getElementById('reserve-modal').classList.add('hidden');
         }
 
+        function getReserveActionDate() {
+            const now = new Date();
+            const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+            return todayStr.startsWith(appState.selectedMonth) ? todayStr : `${appState.selectedMonth}-01`;
+        }
+
         function saveReserve(e) {
             e.preventDefault();
             if (!Array.isArray(appState.reserves)) appState.reserves = [];
@@ -2436,6 +2533,7 @@
             const name = document.getElementById('reserve-name').value.trim();
             const currentAmount = parseFloat(document.getElementById('reserve-current').value) || 0;
             const notes = document.getElementById('reserve-notes').value.trim();
+            const actionDate = getReserveActionDate();
 
             if (!name) return;
 
@@ -2445,8 +2543,10 @@
                     const prev = appState.reserves[idx];
                     const diff = currentAmount - (Number(prev.currentAmount) || 0);
                     const contributions = Array.isArray(prev.contributions) ? [...prev.contributions] : [];
-                    if (diff !== 0) {
-                        contributions.push({ amount: diff, date: `${appState.selectedMonth}-01` });
+                    if (diff > 0) {
+                        contributions.push({ type: 'in', amount: diff, date: actionDate });
+                    } else if (diff < 0) {
+                        contributions.push({ type: 'out', amount: Math.abs(diff), date: actionDate, note: 'Ajuste' });
                     }
                     appState.reserves[idx] = {
                         ...prev,
@@ -2459,7 +2559,7 @@
                 showToast('Reserva atualizada!');
             } else {
                 const contributions = currentAmount > 0
-                    ? [{ amount: currentAmount, date: `${appState.selectedMonth}-01` }]
+                    ? [{ type: 'in', amount: currentAmount, date: actionDate }]
                     : [];
                 appState.reserves.push({
                     id: generateId('res'),
@@ -2469,7 +2569,7 @@
                     createdMonth: appState.selectedMonth,
                     contributions
                 });
-                showToast('Reserva criada e descontada do Saldo Atual!');
+                showToast('Reserva criada e descontada do Saldo Atual deste mês!');
             }
 
             saveData();
@@ -2478,7 +2578,7 @@
         }
 
         function deleteReserve(reserveId) {
-            confirmAction('Deseja excluir esta reserva? O valor voltará ao seu Saldo Atual.', () => {
+            confirmAction('Deseja excluir esta reserva? O valor voltará ao Saldo Atual do mês em que foi reservado.', () => {
                 appState.reserves = (appState.reserves || []).filter(r => r.id !== reserveId);
                 saveData();
                 refreshUI();
@@ -2510,12 +2610,137 @@
             if (r) {
                 r.currentAmount = (Number(r.currentAmount) || 0) + val;
                 if (!Array.isArray(r.contributions)) r.contributions = [];
-                r.contributions.push({ amount: val, date: `${appState.selectedMonth}-01` });
+                r.contributions.push({ type: 'in', amount: val, date: getReserveActionDate() });
                 saveData();
                 refreshUI();
-                showToast('Valor reservado e descontado do Saldo Atual!');
+                showToast('Valor reservado e descontado do Saldo Atual deste mês!');
             }
             closeReserveDepositModal();
+        }
+
+        function openReserveWithdrawModal(reserveId) {
+            const r = (appState.reserves || []).find(item => item.id === reserveId);
+            if (!r) return;
+            document.getElementById('reserve-withdraw-id').value = r.id;
+            document.getElementById('reserve-withdraw-name').textContent = r.name;
+            document.getElementById('reserve-withdraw-available').textContent = formatCurrency(r.currentAmount);
+            document.getElementById('reserve-withdraw-amount').value = '';
+            document.getElementById('reserve-withdraw-amount').max = Number(r.currentAmount) || 0;
+            document.getElementById('reserve-withdraw-note').value = '';
+            document.getElementById('reserve-withdraw-modal').classList.remove('hidden');
+            lucide.createIcons();
+        }
+
+        function closeReserveWithdrawModal() {
+            document.getElementById('reserve-withdraw-modal').classList.add('hidden');
+        }
+
+        function confirmReserveWithdraw(e) {
+            e.preventDefault();
+            const id = document.getElementById('reserve-withdraw-id').value;
+            const val = parseFloat(document.getElementById('reserve-withdraw-amount').value);
+            const note = document.getElementById('reserve-withdraw-note').value.trim();
+            if (!val || val <= 0) return;
+
+            const r = (appState.reserves || []).find(item => item.id === id);
+            if (r) {
+                const available = Number(r.currentAmount) || 0;
+                if (val > available) {
+                    showToast('O valor retirado não pode ser maior que o saldo da reserva.');
+                    return;
+                }
+                r.currentAmount = Math.max(0, available - val);
+                if (!Array.isArray(r.contributions)) r.contributions = [];
+                r.contributions.push({
+                    type: 'out',
+                    amount: val,
+                    date: getReserveActionDate(),
+                    note
+                });
+                saveData();
+                refreshUI();
+                showToast('Saída registrada na reserva!');
+            }
+            closeReserveWithdrawModal();
+        }
+
+        let activeSwipeEl = null;
+        let swipeStartX = 0;
+        let swipeBaseOffset = 0;
+        let isSwiping = false;
+
+        function setSwipeBtnVisible(el, visible) {
+            const btn = el?.parentElement?.querySelector('[data-swipe-btn]');
+            if (!btn) return;
+            btn.classList.toggle('opacity-0', !visible);
+            btn.classList.toggle('pointer-events-none', !visible);
+        }
+
+        function handleSwipeStart(e) {
+            if (e.button !== undefined && e.button !== 0) return;
+            const el = e.currentTarget;
+            if (activeSwipeEl && activeSwipeEl !== el) {
+                activeSwipeEl.style.transform = 'translateX(0px)';
+                activeSwipeEl.dataset.open = 'false';
+                setSwipeBtnVisible(activeSwipeEl, false);
+            }
+            activeSwipeEl = el;
+            swipeStartX = e.clientX;
+            swipeBaseOffset = el.dataset.open === 'true' ? -48 : 0;
+            isSwiping = true;
+            el.style.transition = 'none';
+            if (el.setPointerCapture) {
+                try { el.setPointerCapture(e.pointerId); } catch (err) {}
+            }
+        }
+
+        function handleSwipeMove(e) {
+            if (!isSwiping || activeSwipeEl !== e.currentTarget) return;
+            const deltaX = e.clientX - swipeStartX;
+            const nextOffset = Math.max(-56, Math.min(0, swipeBaseOffset + deltaX));
+            setSwipeBtnVisible(e.currentTarget, nextOffset < -4);
+            e.currentTarget.style.transform = `translateX(${nextOffset}px)`;
+        }
+
+        function handleSwipeEnd(e) {
+            if (!isSwiping || activeSwipeEl !== e.currentTarget) return;
+            isSwiping = false;
+            const el = e.currentTarget;
+            el.style.transition = 'transform 0.2s ease';
+            const deltaX = e.clientX - swipeStartX;
+            const finalOffset = swipeBaseOffset + deltaX;
+            if (finalOffset <= -24) {
+                el.style.transform = 'translateX(-48px)';
+                el.dataset.open = 'true';
+                setSwipeBtnVisible(el, true);
+            } else {
+                el.style.transform = 'translateX(0px)';
+                el.dataset.open = 'false';
+                setSwipeBtnVisible(el, false);
+            }
+        }
+
+        function deleteReserveContribution(reserveId, contribIndex) {
+            const r = (appState.reserves || []).find(item => item.id === reserveId);
+            if (!r || !Array.isArray(r.contributions) || !r.contributions[contribIndex]) return;
+
+            const item = r.contributions[contribIndex];
+            const val = Number(item.amount) || 0;
+            const isOut = item.type === 'out' || val < 0;
+            const absVal = Math.abs(val);
+            const tipoTexto = isOut ? 'saída' : 'entrada';
+
+            confirmAction(`Deseja excluir esta ${tipoTexto} de ${formatCurrency(absVal)} do histórico da reserva?`, () => {
+                r.contributions.splice(contribIndex, 1);
+                if (isOut) {
+                    r.currentAmount = (Number(r.currentAmount) || 0) + absVal;
+                } else {
+                    r.currentAmount = Math.max(0, (Number(r.currentAmount) || 0) - absVal);
+                }
+                saveData();
+                refreshUI();
+                showToast('Lançamento da reserva excluído!');
+            });
         }
 
         // ==================== CATEGORIAS ====================
